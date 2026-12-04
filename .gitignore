@@ -1,0 +1,19 @@
+# Môi trường ảo & cache Python
+.venv/
+venv/
+env/
+__pycache__/
+*.py[cod]
+.ipynb_checkpoints/
+
+# Trọng số mô hình nặng (không đẩy lên GitHub)
+weights/*.pt
+weights/*.pth
+weights/*.ckpt
+weights/*.onnx
+
+# File hệ thống & IDE
+.vscode/
+.idea/
+.DS_Store
+Thumbs.db
