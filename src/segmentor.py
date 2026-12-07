@@ -1,5 +1,4 @@
 from pathlib import Path
-from typing import Sequence, Tuple
 import numpy as np
 import torch
 from sam2.build_sam import build_sam2
@@ -7,7 +6,7 @@ from sam2.sam2_image_predictor import SAM2ImagePredictor
 
 
 class InteractiveSegmentor:
-    """Bộ tách vật thể tương tác sử dụng SAM 2 dựa trên tọa độ điểm click."""
+    """Bộ tách mặt nạ vật thể sử dụng SAM 2 (hỗ trợ cả Bounding Box lẫn Point Prompt)."""
 
     def __init__(
         self,
@@ -15,49 +14,33 @@ class InteractiveSegmentor:
         model_cfg: str = "configs/sam2.1/sam2.1_hiera_t.yaml",
         device: str | None = None,
     ) -> None:
-        if not Path(checkpoint_path).exists():
-            raise FileNotFoundError(
-                f"Không tìm thấy file trọng số tại '{checkpoint_path}'. "
-                "Hãy tải sam2.1_hiera_tiny.pt vào thư mục weights/ trước."
-            )
+        ckpt = Path(checkpoint_path)
+        if not ckpt.exists():
+            raise FileNotFoundError(f"Không tìm thấy trọng số SAM 2 tại: {ckpt}")
 
-        self.device = device or ("cuda" if torch.cuda.is_available() else "cpu")
-        sam2_model = build_sam2(model_cfg, checkpoint_path, device=self.device)
+        device_str = device or ("cuda" if torch.cuda.is_available() else "cpu")
+        self.device = torch.device(device_str)
+
+        sam2_model = build_sam2(model_cfg, str(ckpt), device=self.device)
         self.predictor = SAM2ImagePredictor(sam2_model)
-        self._has_image = False
+        self._image_shape: tuple[int, int] | None = None
 
     def set_image(self, image_rgb: np.ndarray) -> None:
-        """Mã hóa ảnh gốc (chỉ cần gọi 1 lần cho mỗi ảnh mới)."""
+        """Mã hóa đặc trưng ảnh gốc (chỉ chạy 1 lần cho mỗi ảnh)."""
         if image_rgb.ndim != 3 or image_rgb.shape[2] != 3:
-            raise ValueError("Ảnh đầu vào phải có định dạng RGB với shape (H, W, 3).")
-
+            raise ValueError("image_rgb phải có định dạng (H, W, 3).")
+        self._image_shape = image_rgb.shape[:2]
         with torch.inference_mode():
             self.predictor.set_image(image_rgb)
-        self._has_image = True
 
     def predict_mask(
         self,
-        point_coords: Sequence[Tuple[int, int]],
-        point_labels: Sequence[int],
-        multimask_output: bool = True,
-    ) -> Tuple[np.ndarray, float]:
-        """
-        Sinh mặt nạ nhị phân (Binary Mask) từ danh sách điểm chọn.
-
-        Args:
-            point_coords: Danh sách tọa độ [(x1, y1), (x2, y2), ...] theo hệ pixel.
-            point_labels: Danh sách nhãn tương ứng (1 = chọn vật thể, 0 = loại trừ vùng nền).
-            multimask_output: Sinh 3 ứng viên mask và chọn mask có điểm tin cậy cao nhất.
-
-        Returns:
-            binary_mask: Mảng numpy uint8 shape (H, W), giá trị 255 (vật thể) và 0 (nền).
-            best_score: Độ tự tin (IoU dự đoán) của mặt nạ được chọn.
-        """
-        if not self._has_image:
-            raise RuntimeError("Cần gọi hàm set_image(image_rgb) trước khi gọi predict_mask().")
-
-        if len(point_coords) == 0 or len(point_coords) != len(point_labels):
-            raise ValueError("point_coords và point_labels phải khác rỗng và có cùng độ dài.")
+        point_coords: list[tuple[int, int]],
+        point_labels: list[int],
+    ) -> tuple[np.ndarray, float]:
+        """Tách mặt nạ nhị phân từ danh sách tọa độ điểm click."""
+        if self._image_shape is None:
+            raise RuntimeError("Chưa nạp ảnh. Hãy gọi set_image() trước.")
 
         coords_np = np.array(point_coords, dtype=np.float32)
         labels_np = np.array(point_labels, dtype=np.int32)
@@ -66,27 +49,46 @@ class InteractiveSegmentor:
             masks, scores, _ = self.predictor.predict(
                 point_coords=coords_np,
                 point_labels=labels_np,
-                multimask_output=multimask_output,
+                multimask_output=True,
             )
 
-        # Chọn mặt nạ có điểm đánh giá cao nhất trong các ứng viên
         best_idx = int(np.argmax(scores))
-        best_mask = masks[best_idx]
-        best_score = float(scores[best_idx])
+        binary_mask = (masks[best_idx] > 0).astype(np.uint8) * 255
+        return binary_mask, float(scores[best_idx])
 
-        # Chuẩn hóa về Binary Mask chuẩn OpenCV (0 và 255, kiểu uint8)
-        binary_mask = (best_mask > 0).astype(np.uint8) * 255
-        return binary_mask, best_score
+    def predict_box(
+        self,
+        bbox: tuple[int, int, int, int] | list[int],
+    ) -> tuple[np.ndarray, float]:
+        """Tách mặt nạ nhị phân bám sát vật thể bên trong khung bao (x1, y1, x2, y2)."""
+        if self._image_shape is None:
+            raise RuntimeError("Chưa nạp ảnh. Hãy gọi set_image() trước.")
 
+        box_np = np.array(bbox, dtype=np.float32)
+        with torch.inference_mode():
+            masks, scores, _ = self.predictor.predict(
+                box=box_np,
+                multimask_output=False,
+            )
 
-def segment_object_from_clicks(
-    image_rgb: np.ndarray,
-    point_coords: Sequence[Tuple[int, int]],
-    point_labels: Sequence[int],
-    checkpoint_path: str = "weights/sam2.1_hiera_tiny.pt",
-) -> np.ndarray:
-    """Hàm tiện ích chạy trọn gói 1 lần để lấy Binary Mask."""
-    segmentor = InteractiveSegmentor(checkpoint_path=checkpoint_path)
-    segmentor.set_image(image_rgb)
-    binary_mask, _ = segmentor.predict_mask(point_coords, point_labels)
-    return binary_mask
+        binary_mask = (masks[0] > 0).astype(np.uint8) * 255
+        return binary_mask, float(scores[0])
+
+    def predict_boxes(
+        self,
+        bboxes: list[tuple[int, int, int, int]],
+    ) -> tuple[np.ndarray, list[float]]:
+        """Tách và gộp mặt nạ của nhiều vật thể được chọn từ danh sách Bounding Box."""
+        if self._image_shape is None:
+            raise RuntimeError("Chưa nạp ảnh. Hãy gọi set_image() trước.")
+
+        h, w = self._image_shape
+        combined_mask = np.zeros((h, w), dtype=np.uint8)
+        iou_scores: list[float] = []
+
+        for bbox in bboxes:
+            mask, score = self.predict_box(bbox)
+            combined_mask = np.maximum(combined_mask, mask)
+            iou_scores.append(score)
+
+        return combined_mask, iou_scores
