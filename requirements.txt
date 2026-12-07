@@ -1,15 +1,23 @@
 # ==============================================================================
-# Interactive Object Removal (SAM 2 + OpenCV + LaMa)
+# Interactive Object Removal (YOLO11 + SAM 2.1 + OpenCV + LaMa)
 # Lưu ý: Cài đặt PyTorch trước theo phần cứng của máy:
 #   - GPU NVIDIA (CUDA 12.4): pip install torch torchvision --index-url https://download.pytorch.org/whl/cu124
 #   - Chỉ dùng CPU:          pip install torch torchvision
 # ==============================================================================
 
-# --- Core Segmentation & Inpainting ---
+# --- Core Detection, Segmentation & Inpainting ---
+ultralytics>=8.3.0
 sam2 @ git+https://github.com/facebookresearch/sam2.git
 simple-lama-inpainting>=0.1.2
 
-# --- Image Processing & Scientific Computing ---
-numpy>=1.26.0,<2.0.0
+# --- Image Processing & Scientific Computing (Pinned for cross-compatibility) ---
+numpy==1.26.4
+pillow==9.5.0
 opencv-python>=4.9.0
-pillow>=10.2.0
+scipy>=1.11.0,<1.15.0
+
+# --- Evaluation & Quantitative Metrics (Tuần 2) ---
+scikit-image>=0.22.0,<0.25.0
+lpips>=0.1.4
+pandas>=2.1.0,<3.0.0
+tqdm>=4.66.0
